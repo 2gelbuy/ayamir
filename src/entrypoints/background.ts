@@ -2,6 +2,7 @@ import { db, getSettings, updateSettings } from "@/lib/db";
 import { getHumorMessage } from "@/lib/humor";
 import { updateStatsOnTaskCompletion } from "@/lib/gamification";
 import { MSG } from "@/lib/messages";
+import { isWithinSchedule } from "@/lib/schedule";
 import {
   FOCUS_ALARM,
   isFocusSessionActive,
@@ -231,12 +232,10 @@ export default defineBackground(() => {
               hostname === domain || hostname.endsWith(`.${domain}`),
           );
 
-          const now = new Date();
-          const isScheduledBlock =
-            settings.scheduledBlocking?.enabled &&
-            settings.scheduledBlocking.days.includes(now.getDay()) &&
-            now.getHours() >= settings.scheduledBlocking.startHour &&
-            now.getHours() < settings.scheduledBlocking.endHour;
+          const isScheduledBlock = isWithinSchedule(
+            settings.scheduledBlocking,
+            new Date(),
+          );
 
           const focusActive = isFocusSessionActive(settings);
           const needsBlock =
