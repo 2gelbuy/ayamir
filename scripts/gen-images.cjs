@@ -1,61 +1,50 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
-const { randomUUID } = require('crypto');
+const { spawnSync } = require('child_process');
 const sharp = require('sharp');
 
-const API_KEY = 'VkZSqSsuNL1NGWFi4PMhelYkkfc8q48p';
-const MODEL = 'google:4@3'; // Nano Banana 2
+// All images go through MrCuBoi's local CLI, which reads its own key. On failure: skip, never switch provider.
+const MRBOI_BIN = process.env.MRBOI_IMAGE_BIN || 'mrboi-image';
+
+// Closest size mrboi-image supports: landscape, portrait or square
+function getNearestSize(targetW, targetH) {
+  const ratio = targetW / targetH;
+  if (ratio > 1.2) return { w: 1536, h: 1024 };
+  if (ratio < 1 / 1.2) return { w: 1024, h: 1536 };
+  return { w: 1024, h: 1024 };
+}
 
 // Generate at supported size, then resize to target
 async function generate(prompt, targetW, targetH, outputPath) {
-  // Use 1264x848 (closest to 1280x800 in 3:2-ish ratio)
-  // For square-ish: 1024x1024. For wide banners: 1584x672
-  let genW, genH;
+  const { w: genW, h: genH } = getNearestSize(targetW, targetH);
   const ratio = targetW / targetH;
-  if (ratio > 2.2) { // very wide (1400x560 = 2.5)
-    genW = 1584; genH = 672;
-  } else if (ratio > 1.3) { // wide (1280x800 = 1.6, 1200x630 = 1.9)
-    genW = 1264; genH = 848;
-  } else { // square-ish (440x280 = 1.57)
-    genW = 1264; genH = 848;
+  if (Math.abs(ratio / (genW / genH) - 1) > 0.15) {
+    prompt += ` Compose for a ${targetW}x${targetH} frame: keep all text and key elements well inside the centre, the edges will be cropped.`;
   }
 
-  const taskUUID = randomUUID();
   console.log(`Generating ${path.basename(outputPath)} (${genW}x${genH} -> ${targetW}x${targetH})...`);
-  const res = await fetch('https://api.runware.ai/v1', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${API_KEY}`,
-    },
-    body: JSON.stringify([{
-      taskType: 'imageInference',
-      taskUUID,
-      positivePrompt: prompt,
-      width: genW,
-      height: genH,
-      model: MODEL,
-      numberResults: 1,
-      outputFormat: 'PNG',
-    }]),
-  });
-  const json = await res.json();
-  if (json.errors?.length) {
-    console.error(`ERROR ${path.basename(outputPath)}:`, json.errors[0].message);
-    return false;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mrboi-'));
+  try {
+    const tmpPng = path.join(tmpDir, 'out.png');
+    const res = spawnSync(MRBOI_BIN, [prompt, '-o', tmpPng, '--size', `${genW}x${genH}`], { encoding: 'utf8' });
+    if (res.error || res.status !== 0) {
+      console.error(`ERROR ${path.basename(outputPath)}:`, res.error?.message || (res.stderr || res.stdout).trim());
+      return false;
+    }
+    const info = JSON.parse(res.stdout.trim().split('\n').pop());
+
+    // Resize to exact target dimensions
+    await sharp(info.files[0])
+      .resize(targetW, targetH, { fit: 'cover' })
+      .png()
+      .toFile(outputPath);
+
+    console.log(`OK: ${path.basename(outputPath)} (${info.model}, ${info.input_tokens} in / ${info.output_tokens} out tokens)`);
+    return true;
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-  const imageURL = json.data[0].imageURL;
-  const imgRes = await fetch(imageURL);
-  const buf = Buffer.from(await imgRes.arrayBuffer());
-
-  // Resize to exact target dimensions
-  await sharp(buf)
-    .resize(targetW, targetH, { fit: 'cover' })
-    .png()
-    .toFile(outputPath);
-
-  console.log(`OK: ${path.basename(outputPath)}`);
-  return true;
 }
 
 async function main() {
